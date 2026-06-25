@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { Star, Github, GitFork, ExternalLink, Loader2, Search, User, ChevronDown, Code2, X, ArrowDownWideNarrow, ArrowDownAZ, RefreshCw, History } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Star, Github, GitFork, ExternalLink, Loader2, Search, User, ChevronDown, Code2, X, ArrowDownWideNarrow, ArrowDownAZ, RefreshCw, History, Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -20,17 +21,10 @@ import {
 import { toast } from "sonner";
 import { DarkModeToggle } from "@/components/DarkModeToggle";
 import posthog from "posthog-js";
+import type { RepoDisplay } from "@/types/github";
+import { formatDate, formatNum } from "@/lib/github";
 
-interface RepoData {
-  id: number;
-  full_name: string;
-  description: string | null;
-  stargazers_count: number;
-  forks_count: number;
-  language: string | null;
-  html_url: string;
-  owner: { avatar_url: string; login: string };
-}
+type RepoData = RepoDisplay;
 
 const DEFAULT_USERNAME = "rodrigocnascimento";
 const STORAGE_KEY = "github-stars-username";
@@ -153,19 +147,28 @@ const Index = () => {
     }
     setLoading(true);
     try {
+      const token = import.meta.env.VITE_GITHUB_TOKEN as string | undefined;
       const all: RepoData[] = [];
       for (let page = 1; page <= 4; page++) {
         const res = await fetch(
-          `https://api.github.com/users/${user}/starred?per_page=100&page=${page}`
+          `https://api.github.com/users/${user}/starred?per_page=100&page=${page}`,
+          {
+            headers: {
+              Accept: "application/vnd.github.v3.star+json",
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+          }
         );
         if (!res.ok) {
           throw new Error(
             res.status === 404 ? `User "${user}" not found` : `GitHub API ${res.status}`
           );
         }
-        const data = (await res.json()) as RepoData[];
-        all.push(...data);
-        if (data.length < 100) break;
+        const raw = (await res.json()) as { starred_at: string; repo: RepoData }[];
+        for (const item of raw) {
+          all.push({ ...item.repo, starred_at: item.starred_at });
+        }
+        if (raw.length < 100) break;
       }
       if (all.length > 0) {
         writeCache(user, all);
@@ -231,12 +234,10 @@ const Index = () => {
     posthog.capture("recent_searches_cleared");
   };
 
-  const formatNum = (n: number) =>
-    n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n.toString();
-
   const [selectedLanguages, setSelectedLanguages] = useState<Set<string>>(new Set());
   const [languageOpen, setLanguageOpen] = useState(false);
   const [langSort, setLangSort] = useState<"count" | "alpha">("count");
+  const [sortMode, setSortMode] = useState<"stars" | "recent" | "oldest" | "name">("stars");
 
   const languageCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -266,18 +267,42 @@ const Index = () => {
     });
   };
 
-  const filtered = repos.filter((r) => {
-    const q = query.toLowerCase();
-    const matchesQuery =
-      !q ||
-      r.full_name.toLowerCase().includes(q) ||
-      r.description?.toLowerCase().includes(q) ||
-      r.language?.toLowerCase().includes(q);
-    const matchesLang =
-      selectedLanguages.size === 0 ||
-      selectedLanguages.has(r.language || "Unknown");
-    return matchesQuery && matchesLang;
-  });
+  const filtered = useMemo(() => {
+    const f = repos.filter((r) => {
+      const q = query.toLowerCase();
+      const matchesQuery =
+        !q ||
+        r.full_name.toLowerCase().includes(q) ||
+        r.description?.toLowerCase().includes(q) ||
+        r.language?.toLowerCase().includes(q);
+      const matchesLang =
+        selectedLanguages.size === 0 ||
+        selectedLanguages.has(r.language || "Unknown");
+      return matchesQuery && matchesLang;
+    });
+    switch (sortMode) {
+      case "stars":
+        return f.sort((a, b) => b.stargazers_count - a.stargazers_count);
+      case "recent":
+        return f.sort((a, b) => {
+          if (!a.starred_at && !b.starred_at) return 0;
+          if (!a.starred_at) return 1;
+          if (!b.starred_at) return -1;
+          return b.starred_at.localeCompare(a.starred_at);
+        });
+      case "oldest":
+        return f.sort((a, b) => {
+          if (!a.starred_at && !b.starred_at) return 0;
+          if (!a.starred_at) return 1;
+          if (!b.starred_at) return -1;
+          return a.starred_at.localeCompare(b.starred_at);
+        });
+      case "name":
+        return f.sort((a, b) => a.full_name.localeCompare(b.full_name));
+      default:
+        return f;
+    }
+  }, [repos, query, selectedLanguages, sortMode]);
 
   const PAGE_SIZE = 20;
   const [page, setPage] = useState(1);
@@ -460,6 +485,26 @@ const Index = () => {
           />
         </div>
 
+        <div className="flex items-center gap-2 mb-3">
+          <span className="text-xs text-muted-foreground">Sort by</span>
+          <div className="inline-flex rounded-md border border-border overflow-hidden">
+            {(["stars", "recent", "oldest", "name"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => { setSortMode(mode); posthog.capture("sort_changed", { sort: mode }); }}
+                className={`text-xs px-2.5 py-1 transition-colors ${
+                  sortMode === mode
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-background hover:bg-accent"
+                }`}
+              >
+                {mode === "stars" ? "Stars" : mode === "recent" ? "Recent" : mode === "oldest" ? "Oldest" : "Name"}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {languageCounts.length > 0 && (
           <Collapsible open={languageOpen} onOpenChange={setLanguageOpen} className="mb-6">
             <div className="flex items-center gap-2 flex-wrap">
@@ -558,7 +603,9 @@ const Index = () => {
           </div>
         ) : (
           <div className="grid gap-3 md:grid-cols-2">
-            {paged.map((repo) => (
+            {paged.map((repo) => {
+              const [o, n] = repo.full_name.split("/");
+              return (
               <Card
                 key={repo.id}
                 className="p-5 hover:shadow-md hover:border-foreground/20 transition-all"
@@ -571,16 +618,29 @@ const Index = () => {
                     loading="lazy"
                   />
                   <div className="flex-1 min-w-0">
-                    <a
-                      href={repo.html_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-semibold hover:underline flex items-center gap-1.5 truncate"
-                      onClick={() => posthog.capture("repo_link_clicked", { repo: repo.full_name, language: repo.language })}
+                    <div className="flex items-center gap-1.5">
+                      <Link
+                        to={`/repo/${o}/${n}`}
+                        className="font-semibold hover:underline truncate"
+                      >
+                        <span className="truncate">{repo.full_name}</span>
+                      </Link>
+                      <a
+                        href={repo.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => posthog.capture("repo_link_clicked", { repo: repo.full_name, language: repo.language })}
+                      >
+                        <ExternalLink className="h-3 w-3 text-muted-foreground shrink-0 hover:text-foreground transition-colors" />
+                      </a>
+                    </div>
+                    <Link
+                      to={`/repo/${o}/${n}`}
+                      className="text-[10px] text-muted-foreground hover:text-foreground transition-colors inline-flex items-center gap-0.5"
                     >
-                      <span className="truncate">{repo.full_name}</span>
-                      <ExternalLink className="h-3 w-3 text-muted-foreground shrink-0" />
-                    </a>
+                      <Info className="h-3 w-3" />
+                      View details
+                    </Link>
                   </div>
                 </div>
                 {repo.description && (
@@ -588,7 +648,7 @@ const Index = () => {
                     {repo.description}
                   </p>
                 )}
-                <div className="flex flex-wrap items-center gap-4 text-sm">
+                <div className="flex flex-wrap items-center gap-4 text-sm mb-2">
                   <span className="flex items-center gap-1.5">
                     <Star className="h-4 w-4 text-yellow-500" fill="currentColor" />
                     <span className="font-medium">{formatNum(repo.stargazers_count)}</span>
@@ -603,8 +663,24 @@ const Index = () => {
                     </span>
                   )}
                 </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                  {repo.starred_at && (
+                    <span>★ {formatDate(repo.starred_at)}</span>
+                  )}
+                  {repo.license && (
+                    <span className="px-1.5 py-0.5 rounded-full border border-border">
+                      {repo.license.spdx_id}
+                    </span>
+                  )}
+                  {repo.topics.length > 0 && (
+                    <span className="truncate max-w-[200px]">
+                      {repo.topics.slice(0, 3).join(" · ")}
+                      {repo.topics.length > 3 && " …"}
+                    </span>
+                  )}
+                </div>
               </Card>
-            ))}
+            )})}
             {filtered.length === 0 && repos.length > 0 && (
               <Card className="p-12 text-center text-muted-foreground border-dashed md:col-span-2">
                 No repositories match your filter.
