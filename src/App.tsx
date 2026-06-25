@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import * as Sentry from "@sentry/react";
 import Index from "./pages/Index.tsx";
+import { RepoDetail } from "./pages/RepoDetail.tsx";
 import NotFound from "./pages/NotFound.tsx";
 import { DarkModeToggle } from "@/components/DarkModeToggle";
 
@@ -19,6 +20,7 @@ const App = () => (
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<Index />} />
+            <Route path="/repo/:owner/:name" element={<RepoDetail />} />
             {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
             <Route path="*" element={<NotFound />} />
           </Routes>
